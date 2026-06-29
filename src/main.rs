@@ -1,129 +1,14 @@
+mod account;
+mod manager;
+mod messages;
+
 use std::collections::HashMap;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::channel;
 use std::thread;
 
-enum MensajeCuenta {
-    Depositar {
-        monto: f64,
-    },
-    Extraer {
-        monto: f64,
-        canal_respuesta: Sender<RespuestaExtraccion>,
-    },
-    ConsultarSaldo {
-        canal_respuesta: Sender<f64>,
-    },
-}
-
-enum RespuestaExtraccion {
-    Exito,
-    FondosInsuficientes,
-}
-
-enum MensajeGestor {
-    IniciarTransferencia {
-        origen_id: u32,
-        destino_id: u32,
-        monto: f64,
-    },
-    ObtenerEstadisticas {
-        canal_respuesta: Sender<(u32, u32)>,
-    },
-}
-
-fn crear_actor_cuenta(id: u32, saldo_inicial: f64) -> Sender<MensajeCuenta> {
-    let (tx, rx) = channel::<MensajeCuenta>();
-
-    thread::spawn(move || {
-        let mut saldo = saldo_inicial;
-
-        for mensaje in rx {
-            match mensaje {
-                MensajeCuenta::Depositar { monto } => {
-                    saldo += monto;
-                }
-                MensajeCuenta::Extraer {
-                    monto,
-                    canal_respuesta,
-                } => {
-                    let respuesta = if saldo >= monto {
-                        saldo -= monto;
-                        RespuestaExtraccion::Exito
-                    } else {
-                        RespuestaExtraccion::FondosInsuficientes
-                    };
-
-                    let _ = canal_respuesta.send(respuesta);
-                }
-                MensajeCuenta::ConsultarSaldo { canal_respuesta } => {
-                    let _ = canal_respuesta.send(saldo);
-                }
-            }
-        }
-
-        println!("Cuenta {id} finalizada");
-    });
-
-    tx
-}
-
-fn crear_gestor(cuentas: HashMap<u32, Sender<MensajeCuenta>>) -> Sender<MensajeGestor> {
-    let (tx, rx) = channel::<MensajeGestor>();
-
-    thread::spawn(move || {
-        let mut exitosas = 0;
-        let mut fallidas = 0;
-
-        for mensaje in rx {
-            match mensaje {
-                MensajeGestor::IniciarTransferencia {
-                    origen_id,
-                    destino_id,
-                    monto,
-                } => {
-                    let Some(cuenta_origen) = cuentas.get(&origen_id) else {
-                        fallidas += 1;
-                        continue;
-                    };
-
-                    let Some(cuenta_destino) = cuentas.get(&destino_id) else {
-                        fallidas += 1;
-                        continue;
-                    };
-
-                    let (respuesta_tx, respuesta_rx) = channel::<RespuestaExtraccion>();
-
-                    let envio_ok = cuenta_origen
-                        .send(MensajeCuenta::Extraer {
-                            monto,
-                            canal_respuesta: respuesta_tx,
-                        })
-                        .is_ok();
-
-                    if !envio_ok {
-                        fallidas += 1;
-                        continue;
-                    }
-
-                    match respuesta_rx.recv() {
-                        Ok(RespuestaExtraccion::Exito) => {
-                            let _ = cuenta_destino.send(MensajeCuenta::Depositar { monto });
-                            exitosas += 1;
-                        }
-                        Ok(RespuestaExtraccion::FondosInsuficientes) | Err(_) => {
-                            fallidas += 1;
-                        }
-                    }
-                }
-                MensajeGestor::ObtenerEstadisticas { canal_respuesta } => {
-                    let _ = canal_respuesta.send((exitosas, fallidas));
-                }
-            }
-        }
-    });
-
-    tx
-}
+use account::crear_actor_cuenta;
+use manager::crear_gestor;
+use messages::{MensajeCuenta, MensajeGestor};
 
 fn elegir_cuenta(seed: u32, cantidad_cuentas: u32) -> u32 {
     (seed % cantidad_cuentas) + 1
